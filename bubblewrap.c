@@ -996,7 +996,7 @@ ensure_node_at (int parent_fd, const char *name, NodeType node_type, int perms,
 
   if (node_type == NODE_TYPE_DIR)
     {
-      if (mkdirat (parent_fd, name, perms >= 0 ? perms : 0755) < 0 && errno != EEXIST)
+      if (mkdirat_allow_existing (parent_fd, name, perms >= 0 ? perms : 0755) < 0)
         return -1;
       cleanup_fd int fd = TEMP_FAILURE_RETRY (
         openat (parent_fd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC));
@@ -1070,7 +1070,7 @@ ensure_newroot_parents_at (const char *path,
           break;
         }
 
-      if (mkdirat (parent_fd, component, mode) < 0 && errno != EEXIST)
+      if (mkdirat_allow_existing (parent_fd, component, mode) < 0)
         return -1;
 
       char saved = *after_component;

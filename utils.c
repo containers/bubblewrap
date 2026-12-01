@@ -733,6 +733,30 @@ ensure_dir (const char *path,
 }
 
 
+/* Like mkdirat(), but it is not an error if name already exists, whatever
+ * its type. This matches mkdirat() failing with EEXIST: callers check the
+ * type of the node they open afterwards, so a regular file still reports
+ * "Destination is not a directory" later. This differs from ensure_dir(),
+ * which fails with ENOTDIR for an existing non-directory.
+ * We check for an existing node first because on some filesystems (such
+ * as NFS) mkdir on a read-only mount can fail with EROFS instead of EEXIST
+ * when the directory exists but hasn't been looked up yet. */
+int
+mkdirat_allow_existing (int         dirfd,
+                        const char *name,
+                        mode_t      mode)
+{
+  struct stat buf;
+
+  if (fstatat (dirfd, name, &buf, AT_SYMLINK_NOFOLLOW) == 0)
+    return 0;
+
+  if (mkdirat (dirfd, name, mode) == -1 && errno != EEXIST)
+    return -1;
+
+  return 0;
+}
+
 /* Sets errno on error (!= 0) */
 int
 mkdir_with_parents (const char *pathname,

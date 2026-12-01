@@ -231,6 +231,45 @@ test_string_builder (void)
   free (sb.str);
 }
 
+static void
+test_mkdirat_allow_existing (void)
+{
+  char template[] = "/tmp/bwrap-test-XXXXXX";
+  const char *dir = mkdtemp (template);
+  cleanup_fd int dirfd = -1;
+  cleanup_fd int file_fd = -1;
+  struct stat buf;
+
+  g_assert_nonnull (dir);
+  dirfd = open (dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+  g_assert_cmpint (dirfd, >=, 0);
+
+  /* A new directory is created */
+  g_assert_cmpint (mkdirat_allow_existing (dirfd, "d", 0755), ==, 0);
+  g_assert_cmpint (fstatat (dirfd, "d", &buf, AT_SYMLINK_NOFOLLOW), ==, 0);
+  g_assert_true (S_ISDIR (buf.st_mode));
+
+  /* An existing directory is not an error */
+  g_assert_cmpint (mkdirat_allow_existing (dirfd, "d", 0755), ==, 0);
+
+  /* Nor is an existing node of another type: callers check the type */
+  file_fd = openat (dirfd, "f", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  g_assert_cmpint (file_fd, >=, 0);
+  g_assert_cmpint (mkdirat_allow_existing (dirfd, "f", 0755), ==, 0);
+  g_assert_cmpint (fstatat (dirfd, "f", &buf, AT_SYMLINK_NOFOLLOW), ==, 0);
+  g_assert_true (S_ISREG (buf.st_mode));
+
+  /* A missing parent is still an error */
+  errno = 0;
+  g_assert_cmpint (mkdirat_allow_existing (dirfd, "missing/d", 0755), ==, -1);
+  g_assert_cmpint (errno, ==, ENOENT);
+
+  g_assert_cmpint (unlinkat (dirfd, "f", 0), ==, 0);
+  g_assert_cmpint (unlinkat (dirfd, "d", AT_REMOVEDIR), ==, 0);
+  g_assert_cmpint (rmdir (dir), ==, 0);
+  ok ("mkdirat_allow_existing");
+}
+
 int
 main (int argc UNUSED,
       char **argv UNUSED)
@@ -242,6 +281,7 @@ main (int argc UNUSED,
   test_has_prefix ();
   test_has_path_prefix ();
   test_string_builder ();
+  test_mkdirat_allow_existing ();
   printf ("1..%u\n", test_number);
   return 0;
 }
