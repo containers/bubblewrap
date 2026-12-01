@@ -135,6 +135,9 @@ int   create_file (const char *path,
                    const char *content);
 int   ensure_file (const char *path,
                    mode_t      mode);
+int   mkdirat_allow_existing (int         dirfd,
+                              const char *name,
+                              mode_t      mode);
 int   ensure_dir (const char *path,
                   mode_t      mode);
 int   get_file_mode (int fd);
