@@ -1801,6 +1801,13 @@ parse_args_recurse (int          *argcp,
           if (in_file)
             die ("--args not supported in arguments file");
 
+          /* --overlay-src only records a count; the paths are recovered from
+           * the surrounding argv when the corresponding overlay option is
+           * parsed. That does not work across an --args boundary, because the
+           * recursive parse has its own argv, so refuse to cross it. */
+          if (next_overlay_src_count > 0)
+            die ("--overlay-src must be followed by another --overlay-src or one of --overlay, --tmp-overlay, or --ro-overlay");
+
           if (argc < 2)
             die ("--args takes an argument");
 

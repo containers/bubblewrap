@@ -289,6 +289,19 @@ printf '%s--dir\0/tmp/hello/world3\0' '' > test.args3
 $RUN --args 3 --args 4 --args 5 /bin/sh -c 'test -d /tmp/hello/world && test -d /tmp/hello/world2 && test -d /tmp/hello/world3' 3<test.args 4<test.args2 5<test.args3
 ok "we can parse arguments from a fd"
 
+# An --overlay-src cannot be carried into an --args file: the paths are
+# recovered by indexing backwards from the corresponding overlay option,
+# which refers to a different argv in that case. This used to read out of
+# bounds and crash instead of failing cleanly.
+printf '%s--overlay\0/rw\0/work\0/dest\0' '' > overlay.args
+set +e
+${BWRAP} --overlay-src /usr --args 3 true 3<overlay.args 2>err.txt
+status=$?
+set -e
+test "$status" -eq 1
+assert_file_has_content err.txt "^bwrap: --overlay-src must be followed by another --overlay-src"
+ok "--overlay-src cannot cross an --args boundary"
+
 mkdir bin
 echo "#!/bin/sh" > bin/--inadvisable-executable-name--
 echo "echo hello" >> bin/--inadvisable-executable-name--
