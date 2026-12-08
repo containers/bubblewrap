@@ -596,10 +596,10 @@
     <varlistentry>
       <term><option>--die-with-parent</option></term>
       <listitem><para>
-    Ensures child process (COMMAND) dies when bwrap's parent dies. Kills (SIGKILL)
-        all bwrap sandbox processes in sequence from parent to child
-        including COMMAND process when bwrap or bwrap's parent dies.
-        See prctl, PR_SET_PDEATHSIG.
+        Kill (SIGKILL) bwrap and COMMAND when bwrap or bwrap's parent dies.
+        Processes started by COMMAND are not killed unless
+        <option>--unshare-pid</option> is also used, in which case every
+        process in the sandbox is killed. See prctl, PR_SET_PDEATHSIG.
       </para></listitem>
     </varlistentry>
     <varlistentry>
