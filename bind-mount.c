@@ -40,6 +40,49 @@ static bind_mount_result mount_setattr_fallback (const char *resolved_dest,
 
 bool opt_force_mount_setattr_fallback = false;
 
+static int
+mount_with_policy_flags_internal (const char *source,
+                                  const char *target,
+                                  const char *type,
+                                  unsigned long *attempt_flags,
+                                  const void *data,
+                                  const char *target_display UNUSED,
+                                  unsigned long restrictive_flags)
+{
+  unsigned long missing_flags;
+  int ret;
+
+  ret = mount (source, target, type, *attempt_flags, data);
+  if (ret == 0)
+    return 0;
+
+  int saved_errno = errno;
+  missing_flags = restrictive_flags & ~*attempt_flags;
+  if (saved_errno != EPERM || missing_flags == 0)
+    {
+      errno = saved_errno;
+      return -1;
+    }
+
+  *attempt_flags |= missing_flags;
+  debug ("Mount on %s was denied; retrying with missing policy-required flags %#lx",
+        target_display, missing_flags);
+  return mount (source, target, type, *attempt_flags, data);
+}
+
+int
+mount_with_policy_flags (const char *source,
+                         const char *target,
+                         const char *type,
+                         unsigned long flags,
+                         const void *data,
+                         const char *target_display,
+                         unsigned long restrictive_flags)
+{
+  return mount_with_policy_flags_internal (source, target, type, &flags, data,
+                                           target_display, restrictive_flags);
+}
+
 #if USE_MOUNT_SETATTR_FALLBACK
 static char *
 skip_token (char *line, bool eat_whitespace)
@@ -391,6 +434,211 @@ parse_mountinfo (const char *root_mount)
 }
 #endif /* USE_MOUNT_SETATTR_FALLBACK */
 
+/* Resolve TARGET_PATH beneath TARGET_ROOT and return a pinned fd only if
+ * it still identifies the destination Bubblewrap prepared. safe_openat()
+ * confines path resolution to TARGET_ROOT. */
+static int
+open_verified_target (const char *target_root,
+                      const char *target_path,
+                      int target_fd,
+                      bool require_directory,
+                      struct stat *target_st)
+{
+  int root_fd = -1;
+  int checked_fd = -1;
+  struct stat expected_st, checked_st;
+  int saved_errno;
+
+  root_fd = TEMP_FAILURE_RETRY (open (target_root, O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (root_fd < 0)
+    return -1;
+
+  int flags = O_PATH | O_CLOEXEC;
+  if (require_directory)
+    flags |= O_DIRECTORY;
+  checked_fd = safe_openat (root_fd, target_root, target_path, flags, 0);
+  if (checked_fd < 0)
+    goto fail;
+
+  if (fstat (target_fd, &expected_st) != 0 || fstat (checked_fd, &checked_st) != 0)
+    goto fail;
+  if (expected_st.st_dev != checked_st.st_dev ||
+      expected_st.st_ino != checked_st.st_ino ||
+      (expected_st.st_mode & S_IFMT) != (checked_st.st_mode & S_IFMT) ||
+      (require_directory && !S_ISDIR (expected_st.st_mode)))
+    {
+      errno = ESTALE;
+      goto fail;
+    }
+
+  *target_st = expected_st;
+  close (root_fd);
+  return checked_fd;
+
+fail:
+  saved_errno = errno;
+  if (checked_fd >= 0)
+    close (checked_fd);
+  close (root_fd);
+  errno = saved_errno;
+  return -1;
+}
+
+/* After a legacy bind mount is rejected because its target traverses
+ * /proc/self/fd/N, resolve the requested target beneath its root, verify
+ * that it matches the pinned destination, then attach the source mount.
+ * Set attributes before attachment when possible; otherwise use the existing
+ * post-attachment attribute setup. */
+static int
+mount_bind_on_fd_target (int source_fd,
+                         int target_fd,
+                         const char *target_root,
+                         const char *target_path,
+                         bind_option_t options,
+                         bool *mount_attrs_set)
+{
+  cleanup_fd int checked_fd = -1;
+  cleanup_fd int tree_fd = -1;
+  struct stat target_st;
+  unsigned int open_tree_flags = OPEN_TREE_CLONE | AT_EMPTY_PATH | OPEN_TREE_CLOEXEC;
+  bool recursive = (options & BIND_RECURSIVE) != 0;
+
+  *mount_attrs_set = false;
+  checked_fd = open_verified_target (target_root, target_path,
+                                     target_fd, false, &target_st);
+  if (checked_fd < 0)
+    return -1;
+
+  if (recursive && S_ISDIR (target_st.st_mode))
+    open_tree_flags |= AT_RECURSIVE;
+
+  tree_fd = open_tree_wrapper (source_fd, "", open_tree_flags);
+  if (tree_fd < 0)
+    return -1;
+
+  /* Prefer setting attributes while the mount is detached. If
+   * mount_setattr() is unavailable, the caller applies them using the
+   * existing attribute setup after attachment. */
+  if (!opt_force_mount_setattr_fallback)
+    {
+      struct mount_attr attr = {
+        .attr_clr = 0,
+        .attr_set = MOUNT_ATTR_NOSUID,
+      };
+      unsigned int setattr_flags = AT_EMPTY_PATH;
+
+      if (!(options & BIND_DEVICES))
+        attr.attr_set |= MOUNT_ATTR_NODEV;
+      if (options & BIND_READONLY)
+        attr.attr_set |= MOUNT_ATTR_RDONLY;
+      if (recursive && S_ISDIR (target_st.st_mode))
+        setattr_flags |= AT_RECURSIVE;
+
+      if (mount_setattr_wrapper (tree_fd, "", setattr_flags,
+                                 &attr, sizeof (attr)) == 0)
+        *mount_attrs_set = true;
+      else if (errno != ENOSYS)
+        return -1;
+    }
+
+#if !USE_MOUNT_SETATTR_FALLBACK
+  if (!*mount_attrs_set)
+    {
+      errno = ENOSYS;
+      return -1;
+    }
+#endif
+
+  debug ("Attaching bind on %s with open_tree + move_mount after ELOOP",
+         target_path);
+  return move_mount_wrapper (tree_fd, "", target_fd, "",
+                             MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH);
+}
+
+/* Retry a mount on a directory fd without traversing /proc/self/fd/N. */
+static int
+mount_at_fd_path (const char *source,
+                  const char *type,
+                  unsigned long *attempt_flags,
+                  const void *data,
+                  const char *target_root,
+                  const char *target_path,
+                  int target_fd,
+                  unsigned long restrictive_flags)
+{
+  cleanup_fd int checked_fd = -1;
+  cleanup_fd int cwd_fd = -1;
+  struct stat target_st;
+  int ret, mount_errno;
+
+  checked_fd = open_verified_target (target_root, target_path,
+                                     target_fd, true, &target_st);
+  if (checked_fd < 0)
+    return -1;
+
+  cwd_fd = TEMP_FAILURE_RETRY (open (".", O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (cwd_fd < 0)
+    return -1;
+  if (fchdir (checked_fd) != 0)
+    return -1;
+
+  ret = mount_with_policy_flags_internal (source, ".", type, attempt_flags,
+                                          data, target_path, restrictive_flags);
+  mount_errno = errno;
+  if (fchdir (cwd_fd) != 0 && ret == 0)
+    {
+      ret = -1;
+      mount_errno = errno;
+    }
+  if (ret != 0)
+    errno = mount_errno;
+  return ret;
+}
+
+/* Keep the original mount attempt. Retry missing policy flags only after
+ * EPERM, then handle ELOOP for verified directory targets. */
+int
+mount_with_policy_fallback (const char *source,
+                            const char *type,
+                            unsigned long flags,
+                            const void *data,
+                            const char *target_root,
+                            const char *target_path,
+                            int target_fd,
+                            unsigned long restrictive_flags)
+{
+  cleanup_free char *proc_target = fd_to_proc_path (target_fd);
+  unsigned long attempt_flags = flags;
+  int ret, saved_errno;
+
+  ret = mount_with_policy_flags_internal (source, proc_target, type,
+                                          &attempt_flags, data, target_path,
+                                          restrictive_flags);
+  if (ret == 0)
+    return 0;
+  saved_errno = errno;
+
+  if (saved_errno == ELOOP && target_root != NULL && target_path != NULL)
+    {
+      struct stat target_st;
+
+      if (fstat (target_fd, &target_st) == 0 && S_ISDIR (target_st.st_mode))
+        {
+          debug ("Retrying ELOOP mount on %s through a verified directory fd",
+                 target_path);
+          ret = mount_at_fd_path (source, type, &attempt_flags, data,
+                                  target_root, target_path, target_fd,
+                                  restrictive_flags);
+          if (ret == 0)
+            return 0;
+          saved_errno = errno;
+        }
+    }
+
+  errno = saved_errno;
+  return -1;
+}
+
 bind_mount_result
 bind_mount (const char   *src,
             const char   *dest,
@@ -417,16 +665,19 @@ bind_mount (const char   *src,
       return BIND_MOUNT_ERROR_OPEN_FD;
     }
 
-  return bind_mount_fd (src_fd, dest_fd, options, failing_path);
+  return bind_mount_fd (src_fd, dest_fd, "/", dest, options, failing_path);
 }
 
 bind_mount_result
 bind_mount_fd (int           src_fd,
                int           dest_fd,
+               const char   *dest_root,
+               const char   *dest_path,
                bind_option_t options,
                char        **failing_path)
 {
   bool recursive = (options & BIND_RECURSIVE) != 0;
+  bool mount_attrs_set = false;
   cleanup_free char *resolved_dest = NULL;
   cleanup_free char *dest_proc = NULL;
 
@@ -455,14 +706,48 @@ bind_mount_fd (int           src_fd,
     {
       cleanup_free char *src_proc = fd_to_proc_path (src_fd);
 
-      if (mount (src_proc, dest_proc, NULL, MS_SILENT | MS_BIND | (recursive ? MS_REC : 0), NULL) != 0)
+      if (mount (src_proc, dest_proc, NULL,
+                 MS_SILENT | MS_BIND | (recursive ? MS_REC : 0), NULL) != 0)
         {
-          if (failing_path != NULL)
-            *failing_path = steal_pointer (&resolved_dest);
+          int saved_errno = errno;
 
-          return BIND_MOUNT_ERROR_MOUNT;
+          if (saved_errno == ELOOP && dest_root != NULL && dest_path != NULL)
+            {
+              struct stat target_st;
+
+              if (fstat (dest_fd, &target_st) == 0 &&
+                  S_ISDIR (target_st.st_mode))
+                {
+                  unsigned long attempt_flags =
+                    MS_SILENT | MS_BIND | (recursive ? MS_REC : 0);
+
+                  if (mount_at_fd_path (src_proc, NULL, &attempt_flags, NULL,
+                                        dest_root, dest_path, dest_fd, 0) == 0)
+                    saved_errno = 0;
+                  else
+                    saved_errno = errno;
+                }
+              else if (mount_bind_on_fd_target (src_fd, dest_fd, dest_root,
+                                                dest_path, options,
+                                                &mount_attrs_set) == 0)
+                saved_errno = 0;
+              else
+                saved_errno = errno;
+            }
+
+          if (saved_errno != 0)
+            {
+              if (failing_path != NULL)
+                *failing_path = steal_pointer (&resolved_dest);
+
+              errno = saved_errno;
+              return BIND_MOUNT_ERROR_MOUNT;
+            }
         }
     }
+
+  if (mount_attrs_set)
+    return BIND_MOUNT_SUCCESS;
 
   return mount_setattr_setup (resolved_dest, options, failing_path);
 }

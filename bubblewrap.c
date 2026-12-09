@@ -929,14 +929,16 @@ setup_op_bind_mount_fd (bind_option_t options,
                         int           src_fd,
                         const char   *src_display,
                         int           dest_fd,
-                        const char   *dest_display)
+                        const char   *dest_display,
+                        const char   *dest_path)
 {
   bind_mount_result bind_result;
   char *failing_path = NULL;
 
   /* We always bind directories recursively, otherwise this would let us
      access files that are otherwise covered on the host */
-  bind_result = bind_mount_fd (src_fd, dest_fd, BIND_RECURSIVE | options, &failing_path);
+  bind_result = bind_mount_fd (src_fd, dest_fd, "/newroot", dest_path,
+                               BIND_RECURSIVE | options, &failing_path);
 
   if (bind_result != BIND_MOUNT_SUCCESS)
     die_with_bind_result (bind_result, errno, failing_path,
@@ -950,13 +952,14 @@ static void
 setup_op_bind_mount (bind_option_t options,
                      const char   *src,
                      int           dest_fd,
-                     const char   *dest_display)
+                     const char   *dest_display,
+                     const char   *dest_path)
 {
   cleanup_fd int src_fd = openat_in_root ("/oldroot", src, O_PATH);
   if (src_fd < 0)
     die_with_error("Can't open source %s", src);
 
-  setup_op_bind_mount_fd (options, src_fd, src, dest_fd, dest_display);
+  setup_op_bind_mount_fd (options, src_fd, src, dest_fd, dest_display, dest_path);
 }
 
 static void
@@ -977,9 +980,9 @@ setup_op_tmpfs_mount (uint32_t    perms,
   else
     mode = xasprintf ("mode=%#o", perms);
 
-  cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
   cleanup_free char *opt = label_mount (mode, opt_file_label);
-  if (mount ("tmpfs", dest_path, "tmpfs", MS_NOSUID | MS_NODEV, opt) != 0)
+  if (mount_with_policy_fallback ("tmpfs", "tmpfs", MS_NOSUID | MS_NODEV, opt,
+                                  "/newroot", dest_display, dest_fd, MS_NOEXEC) != 0)
     die_with_mount_error ("Can't mount tmpfs on %s", dest_display);
 }
 
@@ -1282,7 +1285,8 @@ setup_newroot (bool unshare_pid)
             if (op->type == SETUP_DEV_BIND_MOUNT)
               bind_flags |= BIND_DEVICES;
 
-            setup_op_bind_mount_fd (bind_flags, source_fd, op->source, dest_fd, op->dest);
+            setup_op_bind_mount_fd (bind_flags, source_fd, op->source, dest_fd, op->dest,
+                                    op->dest);
 
             /* When using bind-fd, there is a race condition between resolving the fd as a magic symlink
              * and mounting it, where someone could replace what is at the symlink target. Ideally
@@ -1316,10 +1320,10 @@ setup_newroot (bool unshare_pid)
         case SETUP_RO_OVERLAY_MOUNT:
         case SETUP_TMP_OVERLAY_MOUNT:
           {
+            const char *overlay_dest = op->dest;
             StringBuilder sb = {0};
             bool multi_src = false;
             cleanup_fdset FdSet fds = {0};
-            cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
 
             if (op->source != NULL)
               {
@@ -1353,16 +1357,20 @@ setup_newroot (bool unshare_pid)
 
             strappend (&sb, ",userxattr");
 
-            if (mount ("overlay", dest_path, "overlay", MS_MGC_VAL | MS_NOSUID | MS_NODEV, sb.str) != 0)
+            if (mount_with_policy_fallback ("overlay", "overlay",
+                                            MS_MGC_VAL | MS_NOSUID | MS_NODEV, sb.str,
+                                            "/newroot", overlay_dest, dest_fd,
+                                            MS_NOEXEC) != 0)
               {
-                /* The standard message for ELOOP, "Too many levels of symbolic
-                 * links", is not helpful here. */
+                /* ELOOP can indicate symlink traversal or overlapping
+                 * overlay directories. */
                 if (errno == ELOOP)
                   die ("Can't make overlay mount on %s with options %s: "
-                       "Overlay directories may not overlap",
-                       op->dest, sb.str);
+                       "The error may indicate symlink traversal or "
+                       "overlapping overlay directories",
+                       overlay_dest, sb.str);
                 die_with_mount_error ("Can't make overlay mount on %s with options %s",
-                                      op->dest, sb.str);
+                                      overlay_dest, sb.str);
               }
 
             free (sb.str);
@@ -1374,7 +1382,8 @@ setup_newroot (bool unshare_pid)
             char *failing_path = NULL;
             bind_mount_result bind_result;
 
-            bind_result = bind_mount_fd (-1, dest_fd, BIND_READONLY, &failing_path);
+            bind_result = bind_mount_fd (-1, dest_fd, NULL, NULL,
+                                         BIND_READONLY, &failing_path);
 
             if (bind_result != BIND_MOUNT_SUCCESS)
               die_with_bind_result (bind_result, errno, failing_path,
@@ -1386,18 +1395,18 @@ setup_newroot (bool unshare_pid)
 
         case SETUP_MOUNT_PROC:
           {
-            cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
-
             if (unshare_pid || opt_pidns_fd != -1)
               {
                 /* Our own procfs */
-                if (mount ("proc", dest_path, "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL) != 0)
+                if (mount_with_policy_fallback ("proc", "proc",
+                                                MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL,
+                                                "/newroot", op->dest, dest_fd, 0) != 0)
                   die_with_mount_error ("Can't mount proc on %s", op->dest);
               }
             else
               {
                 /* Use system procfs, as we share pid namespace anyway */
-                setup_op_bind_mount (0, "/proc", dest_fd, op->dest);
+                setup_op_bind_mount (0, "/proc", dest_fd, op->dest, op->dest);
               }
 
             dest_fd = reopen_newroot_fd (dest_fd, op->dest);
@@ -1423,10 +1432,10 @@ setup_newroot (bool unshare_pid)
                 if (subdir_fd < 0)
                   die_with_error ("Can't open %s/%s", op->dest, cover_proc_dirs[i]);
 
-                cleanup_free char *subdir_path = fd_to_proc_path (subdir_fd);
+                cleanup_free char *subdir_path = strconcat3 (op->dest, "/", cover_proc_dirs[i]);
                 setup_op_bind_mount_fd (BIND_READONLY,
                                         subdir_fd, cover_proc_dirs[i],
-                                        subdir_fd, cover_proc_dirs[i]);
+                                        subdir_fd, cover_proc_dirs[i], subdir_path);
               }
 
             break;
@@ -1447,7 +1456,8 @@ setup_newroot (bool unshare_pid)
                 node_fd = ensure_node_at (dest_fd, devnodes[i], NODE_TYPE_FILE, 0444, false);
                 if (node_fd < 0)
                   die_with_error ("Can't create file %s/%s", op->dest, devnodes[i]);
-                setup_op_bind_mount (BIND_DEVICES, node_src, node_fd, devnodes[i]);
+                cleanup_free char *node_dest = strconcat3 (op->dest, "/", devnodes[i]);
+                setup_op_bind_mount (BIND_DEVICES, node_src, node_fd, devnodes[i], node_dest);
               }
 
             static const char *const stdionodes[] = { "stdin", "stdout", "stderr" };
@@ -1475,10 +1485,12 @@ setup_newroot (bool unshare_pid)
                 openat (dest_fd, "pts", O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
               if (pts_fd < 0)
                 die_with_error ("Can't open %s/pts", op->dest);
-              cleanup_free char *pts_path = fd_to_proc_path (pts_fd);
+              cleanup_free char *pts_dest = strconcat (op->dest, "/pts");
 
-              if (mount ("devpts", pts_path, "devpts", MS_NOSUID | MS_NOEXEC,
-                         "newinstance,ptmxmode=0666,mode=620") != 0)
+              if (mount_with_policy_fallback ("devpts", "devpts",
+                                              MS_NOSUID | MS_NOEXEC,
+                                              "newinstance,ptmxmode=0666,mode=620",
+                                              "/newroot", pts_dest, pts_fd, 0) != 0)
                 die_with_mount_error ("Can't mount devpts on %s/pts", op->dest);
             }
 
@@ -1495,7 +1507,9 @@ setup_newroot (bool unshare_pid)
                 cleanup_fd int console_fd = ensure_node_at (dest_fd, "console", NODE_TYPE_FILE, 0444, false);
                 if (console_fd < 0)
                   die_with_error ("creating %s/console", op->dest);
-                setup_op_bind_mount (BIND_DEVICES, host_tty_dev, console_fd, "console");
+                cleanup_free char *console_dest = strconcat (op->dest, "/console");
+                setup_op_bind_mount (BIND_DEVICES, host_tty_dev, console_fd, "console",
+                                     console_dest);
               }
 
             break;
@@ -1510,8 +1524,9 @@ setup_newroot (bool unshare_pid)
 
         case SETUP_MOUNT_MQUEUE:
           {
-            cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
-            if (mount ("mqueue", dest_path, "mqueue", 0, NULL) != 0)
+            if (mount_with_policy_fallback ("mqueue", "mqueue", 0, NULL,
+                                            "/newroot", op->dest, dest_fd,
+                                            MS_NOEXEC | MS_NOSUID | MS_NODEV) != 0)
               die_with_mount_error ("Can't mount mqueue on %s", op->dest);
             break;
           }
@@ -1574,7 +1589,7 @@ setup_newroot (bool unshare_pid)
             op->fd = -1;
 
             setup_op_bind_mount_fd ((op->type == SETUP_MAKE_RO_BIND_FILE ? BIND_READONLY : 0),
-                                    tmp_fd, "tmpfile", dest_fd, op->dest);
+                                    tmp_fd, "tmpfile", dest_fd, op->dest, op->dest);
 
             /* Remove the file so we're sure the app can't get to it in any other way.
                Its outside the container chroot, so it shouldn't be possible, but lets
@@ -3302,7 +3317,9 @@ main (int    argc,
     die_with_mount_error ("Failed to make / slave");
 
   /* Create a tmpfs which we will use as / in the namespace */
-  if (mount ("tmpfs", base_path, "tmpfs", MS_NODEV | MS_NOSUID, NULL) != 0)
+  if (mount_with_policy_flags ("tmpfs", base_path, "tmpfs",
+                               MS_NODEV | MS_NOSUID, NULL, base_path,
+                               MS_NOEXEC) != 0)
     die_with_mount_error ("Failed to mount tmpfs");
 
   old_cwd = get_current_dir_name ();

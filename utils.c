@@ -1135,3 +1135,53 @@ mount_setattr_wrapper (int dirfd, const char *path, unsigned int flags,
   return -1;
 #endif
 }
+
+/* Support the fd-based bind mount path even when the libc headers do not yet
+ * expose these syscalls. */
+#ifndef __NR_open_tree
+# if (defined(__x86_64__) && defined(__LP64__)) \
+     || defined(__i386__) \
+     || (defined(__aarch64__) && defined(__LP64__))
+#   define __NR_open_tree 428
+# endif
+#endif
+
+#ifndef __NR_move_mount
+# if (defined(__x86_64__) && defined(__LP64__)) \
+     || defined(__i386__) \
+     || (defined(__aarch64__) && defined(__LP64__))
+#   define __NR_move_mount 429
+# endif
+#endif
+
+int
+open_tree_wrapper (int dirfd, const char *path, unsigned int flags)
+{
+#ifdef __NR_open_tree
+  return syscall (__NR_open_tree, dirfd, path, flags);
+#else
+  (void) dirfd;
+  (void) path;
+  (void) flags;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+int
+move_mount_wrapper (int from_dirfd, const char *from_path, int to_dirfd,
+                    const char *to_path, unsigned int flags)
+{
+#ifdef __NR_move_mount
+  return syscall (__NR_move_mount, from_dirfd, from_path, to_dirfd,
+                  to_path, flags);
+#else
+  (void) from_dirfd;
+  (void) from_path;
+  (void) to_dirfd;
+  (void) to_path;
+  (void) flags;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
