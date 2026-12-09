@@ -929,14 +929,16 @@ setup_op_bind_mount_fd (bind_option_t options,
                         int           src_fd,
                         const char   *src_display,
                         int           dest_fd,
-                        const char   *dest_display)
+                        const char   *dest_display,
+                        const char   *dest_path)
 {
   bind_mount_result bind_result;
   char *failing_path = NULL;
 
   /* We always bind directories recursively, otherwise this would let us
      access files that are otherwise covered on the host */
-  bind_result = bind_mount_fd (src_fd, dest_fd, BIND_RECURSIVE | options, &failing_path);
+  bind_result = bind_mount_fd (src_fd, dest_fd, "/newroot", dest_path,
+                               BIND_RECURSIVE | options, &failing_path);
 
   if (bind_result != BIND_MOUNT_SUCCESS)
     die_with_bind_result (bind_result, errno, failing_path,
@@ -950,13 +952,14 @@ static void
 setup_op_bind_mount (bind_option_t options,
                      const char   *src,
                      int           dest_fd,
-                     const char   *dest_display)
+                     const char   *dest_display,
+                     const char   *dest_path)
 {
   cleanup_fd int src_fd = openat_in_root ("/oldroot", src, O_PATH);
   if (src_fd < 0)
     die_with_error("Can't open source %s", src);
 
-  setup_op_bind_mount_fd (options, src_fd, src, dest_fd, dest_display);
+  setup_op_bind_mount_fd (options, src_fd, src, dest_fd, dest_display, dest_path);
 }
 
 static void
@@ -1282,7 +1285,8 @@ setup_newroot (bool unshare_pid)
             if (op->type == SETUP_DEV_BIND_MOUNT)
               bind_flags |= BIND_DEVICES;
 
-            setup_op_bind_mount_fd (bind_flags, source_fd, op->source, dest_fd, op->dest);
+            setup_op_bind_mount_fd (bind_flags, source_fd, op->source, dest_fd, op->dest,
+                                    op->dest);
 
             /* When using bind-fd, there is a race condition between resolving the fd as a magic symlink
              * and mounting it, where someone could replace what is at the symlink target. Ideally
@@ -1378,7 +1382,8 @@ setup_newroot (bool unshare_pid)
             char *failing_path = NULL;
             bind_mount_result bind_result;
 
-            bind_result = bind_mount_fd (-1, dest_fd, BIND_READONLY, &failing_path);
+            bind_result = bind_mount_fd (-1, dest_fd, NULL, NULL,
+                                         BIND_READONLY, &failing_path);
 
             if (bind_result != BIND_MOUNT_SUCCESS)
               die_with_bind_result (bind_result, errno, failing_path,
@@ -1401,7 +1406,7 @@ setup_newroot (bool unshare_pid)
             else
               {
                 /* Use system procfs, as we share pid namespace anyway */
-                setup_op_bind_mount (0, "/proc", dest_fd, op->dest);
+                setup_op_bind_mount (0, "/proc", dest_fd, op->dest, op->dest);
               }
 
             dest_fd = reopen_newroot_fd (dest_fd, op->dest);
@@ -1427,9 +1432,10 @@ setup_newroot (bool unshare_pid)
                 if (subdir_fd < 0)
                   die_with_error ("Can't open %s/%s", op->dest, cover_proc_dirs[i]);
 
+                cleanup_free char *subdir_path = strconcat3 (op->dest, "/", cover_proc_dirs[i]);
                 setup_op_bind_mount_fd (BIND_READONLY,
                                         subdir_fd, cover_proc_dirs[i],
-                                        subdir_fd, cover_proc_dirs[i]);
+                                        subdir_fd, cover_proc_dirs[i], subdir_path);
               }
 
             break;
@@ -1450,7 +1456,8 @@ setup_newroot (bool unshare_pid)
                 node_fd = ensure_node_at (dest_fd, devnodes[i], NODE_TYPE_FILE, 0444, false);
                 if (node_fd < 0)
                   die_with_error ("Can't create file %s/%s", op->dest, devnodes[i]);
-                setup_op_bind_mount (BIND_DEVICES, node_src, node_fd, devnodes[i]);
+                cleanup_free char *node_dest = strconcat3 (op->dest, "/", devnodes[i]);
+                setup_op_bind_mount (BIND_DEVICES, node_src, node_fd, devnodes[i], node_dest);
               }
 
             static const char *const stdionodes[] = { "stdin", "stdout", "stderr" };
@@ -1500,7 +1507,9 @@ setup_newroot (bool unshare_pid)
                 cleanup_fd int console_fd = ensure_node_at (dest_fd, "console", NODE_TYPE_FILE, 0444, false);
                 if (console_fd < 0)
                   die_with_error ("creating %s/console", op->dest);
-                setup_op_bind_mount (BIND_DEVICES, host_tty_dev, console_fd, "console");
+                cleanup_free char *console_dest = strconcat (op->dest, "/console");
+                setup_op_bind_mount (BIND_DEVICES, host_tty_dev, console_fd, "console",
+                                     console_dest);
               }
 
             break;
@@ -1580,7 +1589,7 @@ setup_newroot (bool unshare_pid)
             op->fd = -1;
 
             setup_op_bind_mount_fd ((op->type == SETUP_MAKE_RO_BIND_FILE ? BIND_READONLY : 0),
-                                    tmp_fd, "tmpfile", dest_fd, op->dest);
+                                    tmp_fd, "tmpfile", dest_fd, op->dest, op->dest);
 
             /* Remove the file so we're sure the app can't get to it in any other way.
                Its outside the container chroot, so it shouldn't be possible, but lets

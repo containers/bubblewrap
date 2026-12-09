@@ -57,6 +57,8 @@ bind_mount_result bind_mount (const char   *src,
 
 bind_mount_result bind_mount_fd (int           src_fd,
                                  int           dest_fd,
+                                 const char   *dest_root,
+                                 const char   *dest_path,
                                  bind_option_t options,
                                  char        **failing_path);
 

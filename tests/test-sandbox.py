@@ -138,7 +138,7 @@ class TestSandbox(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0,
                             f'expected bwrap to fail, stderr: {result.stderr!r}')
 
-    def run_with_mount_policy(self, mode, *args):
+    def run_with_mount_policy(self, mode, *args, pass_fds=()):
         env = os.environ.copy()
         env['LD_PRELOAD'] = os.environ['BWRAP_POLICY_PRELOAD']
         env['BWRAP_POLICY_MODE'] = mode
@@ -160,6 +160,7 @@ class TestSandbox(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=env,
+            pass_fds=pass_fds,
         )
 
     def test_policy_retry_keeps_tmpfs_noexec(self):
@@ -179,6 +180,51 @@ class TestSandbox(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 126, result.stderr.decode())
         self.assertIn(b'Permission denied', result.stderr)
+
+    def test_policy_directory_bind_target_eloop_preserves_bind_semantics(self):
+        result = self.run_with_mount_policy(
+            'all-targets',
+            '--bind', self.src.dir, '/tmp/wdir',
+            '--', 'sh', '-c', 'printf changed > /tmp/wdir/child',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertFileContent(os.path.join(self.src.dir, 'child'), 'changed')
+
+    def test_policy_ro_bind_target_eloop_with_symlink_parent(self):
+        result = self.run_with_mount_policy(
+            'all-targets',
+            '--dir', '/tmp/target',
+            '--dir', '/tmp/target/rodir',
+            '--symlink', 'target', '/tmp/link',
+            '--ro-bind', self.src.dir, '/tmp/link/rodir',
+            '--', 'sh', '-c',
+            'test "$(cat /tmp/link/rodir/child)" = "child content" && '
+            '! printf changed > /tmp/link/rodir/child 2>/dev/null',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertFileContent(
+            os.path.join(self.src.dir, 'child'), 'child content')
+
+    def test_policy_file_bind_target_eloop_preserves_bind_semantics(self):
+        fd = os.open(self.src.file, os.O_PATH)
+        try:
+            result = self.run_with_mount_policy(
+                'all-targets',
+                '--bind-fd', str(fd), '/tmp/wfile',
+                '--ro-bind', self.src.symlink_to_file, '/tmp/linkfile',
+                '--', 'sh', '-c',
+                'test -f /tmp/linkfile && ! test -L /tmp/linkfile && '
+                '! printf changed > /tmp/linkfile 2>/dev/null && '
+                'printf fdwrite > /tmp/wfile',
+                pass_fds=(fd,),
+            )
+        finally:
+            os.close(fd)
+        if (result.returncode != 0 and
+                b'Function not implemented' in result.stderr):
+            self.skipTest('open_tree() or move_mount() is unavailable')
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertFileContent(self.src.file, 'fdwrite')
 
     def assertMountFlags(self, path, expected, unexpected):
         try:
