@@ -34,6 +34,7 @@ OpenFd = _helper.OpenFd
 run_bwrap = _helper.run_bwrap
 run_tap_tests = _helper.run_tap_tests
 sandbox_test_class = _helper.sandbox_test_class
+BASE_BWRAP_ARGS = _helper.BASE_BWRAP_ARGS
 
 
 class SourceTree:
@@ -136,6 +137,39 @@ class TestSandbox(unittest.TestCase):
     def assertBwrapFailed(self, result):
         self.assertNotEqual(result.returncode, 0,
                             f'expected bwrap to fail, stderr: {result.stderr!r}')
+
+    def run_with_mount_policy(self, mode, *args):
+        env = os.environ.copy()
+        env['LD_PRELOAD'] = os.environ['BWRAP_POLICY_PRELOAD']
+        env['BWRAP_POLICY_MODE'] = mode
+        asan_options = [
+            option for option in env.get('ASAN_OPTIONS', '').split(':')
+            if option and not option.startswith('verify_asan_link_order=')
+        ]
+        asan_options.append('verify_asan_link_order=0')
+        env['ASAN_OPTIONS'] = ':'.join(asan_options)
+        args = list(args)
+        separator = args.index('--')
+        args[separator:separator] = [
+            '--unsetenv', 'LD_PRELOAD',
+            '--unsetenv', 'ASAN_OPTIONS',
+        ]
+        return subprocess.run(
+            [BWRAP, *BASE_BWRAP_ARGS, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+
+    def test_policy_retry_keeps_tmpfs_noexec(self):
+        result = self.run_with_mount_policy(
+            'flags', '--tmpfs', '/tmp/policy', '--', 'sh', '-c',
+            "printf '#!/bin/sh\\nexit 0\\n' > /tmp/policy/sentinel; "
+            "chmod +x /tmp/policy/sentinel; exec /tmp/policy/sentinel",
+        )
+        self.assertEqual(result.returncode, 126, result.stderr.decode())
+        self.assertIn(b'Permission denied', result.stderr)
 
     def assertMountFlags(self, path, expected, unexpected):
         try:

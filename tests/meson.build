@@ -28,6 +28,16 @@ test_env.set('BWRAP', bwrap.full_path())
 test_env.set('G_TEST_BUILDDIR', meson.current_build_dir() / '..')
 test_env.set('G_TEST_SRCDIR', meson.current_source_dir() / '..')
 
+cc = meson.get_compiler('c')
+dl_dep = cc.find_library('dl', required : false)
+mount_policy_preload = shared_library(
+  'test-mount-policy-preload',
+  'test-mount-policy-preload.c',
+  dependencies : [dl_dep],
+  install : false,
+)
+test_env.set('BWRAP_POLICY_PRELOAD', mount_policy_preload.full_path())
+
 foreach pair : test_programs
   name = pair[0]
   test_program = pair[1]
