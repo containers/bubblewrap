@@ -977,11 +977,9 @@ setup_op_tmpfs_mount (uint32_t    perms,
   else
     mode = xasprintf ("mode=%#o", perms);
 
-  cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
   cleanup_free char *opt = label_mount (mode, opt_file_label);
-  if (mount_with_policy_flags ("tmpfs", dest_path, "tmpfs",
-                               MS_NOSUID | MS_NODEV, opt, dest_display,
-                               MS_NOEXEC) != 0)
+  if (mount_with_policy_fallback ("tmpfs", "tmpfs", MS_NOSUID | MS_NODEV, opt,
+                                  "/newroot", dest_display, dest_fd, MS_NOEXEC) != 0)
     die_with_mount_error ("Can't mount tmpfs on %s", dest_display);
 }
 
@@ -1318,10 +1316,10 @@ setup_newroot (bool unshare_pid)
         case SETUP_RO_OVERLAY_MOUNT:
         case SETUP_TMP_OVERLAY_MOUNT:
           {
+            const char *overlay_dest = op->dest;
             StringBuilder sb = {0};
             bool multi_src = false;
             cleanup_fdset FdSet fds = {0};
-            cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
 
             if (op->source != NULL)
               {
@@ -1355,18 +1353,20 @@ setup_newroot (bool unshare_pid)
 
             strappend (&sb, ",userxattr");
 
-            if (mount_with_policy_flags ("overlay", dest_path, "overlay",
-                                         MS_MGC_VAL | MS_NOSUID | MS_NODEV,
-                                         sb.str, op->dest, MS_NOEXEC) != 0)
+            if (mount_with_policy_fallback ("overlay", "overlay",
+                                            MS_MGC_VAL | MS_NOSUID | MS_NODEV, sb.str,
+                                            "/newroot", overlay_dest, dest_fd,
+                                            MS_NOEXEC) != 0)
               {
-                /* The standard message for ELOOP, "Too many levels of symbolic
-                 * links", is not helpful here. */
+                /* ELOOP can indicate symlink traversal or overlapping
+                 * overlay directories. */
                 if (errno == ELOOP)
                   die ("Can't make overlay mount on %s with options %s: "
-                       "Overlay directories may not overlap",
-                       op->dest, sb.str);
+                       "The error may indicate symlink traversal or "
+                       "overlapping overlay directories",
+                       overlay_dest, sb.str);
                 die_with_mount_error ("Can't make overlay mount on %s with options %s",
-                                      op->dest, sb.str);
+                                      overlay_dest, sb.str);
               }
 
             free (sb.str);
@@ -1390,12 +1390,12 @@ setup_newroot (bool unshare_pid)
 
         case SETUP_MOUNT_PROC:
           {
-            cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
-
             if (unshare_pid || opt_pidns_fd != -1)
               {
                 /* Our own procfs */
-                if (mount ("proc", dest_path, "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL) != 0)
+                if (mount_with_policy_fallback ("proc", "proc",
+                                                MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL,
+                                                "/newroot", op->dest, dest_fd, 0) != 0)
                   die_with_mount_error ("Can't mount proc on %s", op->dest);
               }
             else
@@ -1427,7 +1427,6 @@ setup_newroot (bool unshare_pid)
                 if (subdir_fd < 0)
                   die_with_error ("Can't open %s/%s", op->dest, cover_proc_dirs[i]);
 
-                cleanup_free char *subdir_path = fd_to_proc_path (subdir_fd);
                 setup_op_bind_mount_fd (BIND_READONLY,
                                         subdir_fd, cover_proc_dirs[i],
                                         subdir_fd, cover_proc_dirs[i]);
@@ -1479,10 +1478,12 @@ setup_newroot (bool unshare_pid)
                 openat (dest_fd, "pts", O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
               if (pts_fd < 0)
                 die_with_error ("Can't open %s/pts", op->dest);
-              cleanup_free char *pts_path = fd_to_proc_path (pts_fd);
+              cleanup_free char *pts_dest = strconcat (op->dest, "/pts");
 
-              if (mount ("devpts", pts_path, "devpts", MS_NOSUID | MS_NOEXEC,
-                         "newinstance,ptmxmode=0666,mode=620") != 0)
+              if (mount_with_policy_fallback ("devpts", "devpts",
+                                              MS_NOSUID | MS_NOEXEC,
+                                              "newinstance,ptmxmode=0666,mode=620",
+                                              "/newroot", pts_dest, pts_fd, 0) != 0)
                 die_with_mount_error ("Can't mount devpts on %s/pts", op->dest);
             }
 
@@ -1514,9 +1515,9 @@ setup_newroot (bool unshare_pid)
 
         case SETUP_MOUNT_MQUEUE:
           {
-            cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
-            if (mount_with_policy_flags ("mqueue", dest_path, "mqueue", 0, NULL,
-                                         op->dest, MS_NOEXEC | MS_NOSUID | MS_NODEV) != 0)
+            if (mount_with_policy_fallback ("mqueue", "mqueue", 0, NULL,
+                                            "/newroot", op->dest, dest_fd,
+                                            MS_NOEXEC | MS_NOSUID | MS_NODEV) != 0)
               die_with_mount_error ("Can't mount mqueue on %s", op->dest);
             break;
           }

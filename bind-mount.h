@@ -60,6 +60,15 @@ bind_mount_result bind_mount_fd (int           src_fd,
                                  bind_option_t options,
                                  char        **failing_path);
 
+int mount_with_policy_fallback (const char *source,
+                                const char *type,
+                                unsigned long flags,
+                                const void *data,
+                                const char *target_root,
+                                const char *target_path,
+                                int target_fd,
+                                unsigned long restrictive_flags);
+
 void die_with_bind_result (bind_mount_result res,
                            int               saved_errno,
                            const char       *failing_path,

@@ -171,6 +171,15 @@ class TestSandbox(unittest.TestCase):
         self.assertEqual(result.returncode, 126, result.stderr.decode())
         self.assertIn(b'Permission denied', result.stderr)
 
+    def test_policy_fs_target_eloop_keeps_noexec(self):
+        result = self.run_with_mount_policy(
+            'fs-targets', '--tmpfs', '/tmp/policy', '--', 'sh', '-c',
+            "printf '#!/bin/sh\\nexit 0\\n' > /tmp/policy/sentinel; "
+            "chmod +x /tmp/policy/sentinel; exec /tmp/policy/sentinel",
+        )
+        self.assertEqual(result.returncode, 126, result.stderr.decode())
+        self.assertIn(b'Permission denied', result.stderr)
+
     def assertMountFlags(self, path, expected, unexpected):
         try:
             flags = os.statvfs(path).f_flag

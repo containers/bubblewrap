@@ -434,6 +434,140 @@ parse_mountinfo (const char *root_mount)
 }
 #endif /* USE_MOUNT_SETATTR_FALLBACK */
 
+/* Resolve TARGET_PATH beneath TARGET_ROOT and return a pinned fd only if
+ * it still identifies the destination Bubblewrap prepared. safe_openat()
+ * confines path resolution to TARGET_ROOT. */
+static int
+open_verified_target (const char *target_root,
+                      const char *target_path,
+                      int target_fd,
+                      bool require_directory,
+                      struct stat *target_st)
+{
+  int root_fd = -1;
+  int checked_fd = -1;
+  struct stat expected_st, checked_st;
+  int saved_errno;
+
+  root_fd = TEMP_FAILURE_RETRY (open (target_root, O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (root_fd < 0)
+    return -1;
+
+  int flags = O_PATH | O_CLOEXEC;
+  if (require_directory)
+    flags |= O_DIRECTORY;
+  checked_fd = safe_openat (root_fd, target_root, target_path, flags, 0);
+  if (checked_fd < 0)
+    goto fail;
+
+  if (fstat (target_fd, &expected_st) != 0 || fstat (checked_fd, &checked_st) != 0)
+    goto fail;
+  if (expected_st.st_dev != checked_st.st_dev ||
+      expected_st.st_ino != checked_st.st_ino ||
+      (expected_st.st_mode & S_IFMT) != (checked_st.st_mode & S_IFMT) ||
+      (require_directory && !S_ISDIR (expected_st.st_mode)))
+    {
+      errno = ESTALE;
+      goto fail;
+    }
+
+  *target_st = expected_st;
+  close (root_fd);
+  return checked_fd;
+
+fail:
+  saved_errno = errno;
+  if (checked_fd >= 0)
+    close (checked_fd);
+  close (root_fd);
+  errno = saved_errno;
+  return -1;
+}
+
+/* Retry a mount on a directory fd without traversing /proc/self/fd/N. */
+static int
+mount_at_fd_path (const char *source,
+                  const char *type,
+                  unsigned long *attempt_flags,
+                  const void *data,
+                  const char *target_root,
+                  const char *target_path,
+                  int target_fd,
+                  unsigned long restrictive_flags)
+{
+  cleanup_fd int checked_fd = -1;
+  cleanup_fd int cwd_fd = -1;
+  struct stat target_st;
+  int ret, mount_errno;
+
+  checked_fd = open_verified_target (target_root, target_path,
+                                     target_fd, true, &target_st);
+  if (checked_fd < 0)
+    return -1;
+
+  cwd_fd = TEMP_FAILURE_RETRY (open (".", O_PATH | O_DIRECTORY | O_CLOEXEC));
+  if (cwd_fd < 0)
+    return -1;
+  if (fchdir (checked_fd) != 0)
+    return -1;
+
+  ret = mount_with_policy_flags_internal (source, ".", type, attempt_flags,
+                                          data, target_path, restrictive_flags);
+  mount_errno = errno;
+  if (fchdir (cwd_fd) != 0 && ret == 0)
+    {
+      ret = -1;
+      mount_errno = errno;
+    }
+  if (ret != 0)
+    errno = mount_errno;
+  return ret;
+}
+
+/* Keep the original mount attempt. Retry missing policy flags only after
+ * EPERM, then handle ELOOP for verified directory targets. */
+int
+mount_with_policy_fallback (const char *source,
+                            const char *type,
+                            unsigned long flags,
+                            const void *data,
+                            const char *target_root,
+                            const char *target_path,
+                            int target_fd,
+                            unsigned long restrictive_flags)
+{
+  cleanup_free char *proc_target = fd_to_proc_path (target_fd);
+  unsigned long attempt_flags = flags;
+  int ret, saved_errno;
+
+  ret = mount_with_policy_flags_internal (source, proc_target, type,
+                                          &attempt_flags, data, target_path,
+                                          restrictive_flags);
+  if (ret == 0)
+    return 0;
+  saved_errno = errno;
+
+  if (saved_errno == ELOOP && target_root != NULL && target_path != NULL)
+    {
+      struct stat target_st;
+
+      if (fstat (target_fd, &target_st) == 0 && S_ISDIR (target_st.st_mode))
+        {
+          debug ("Retrying ELOOP mount on %s through a verified directory fd",
+                 target_path);
+          ret = mount_at_fd_path (source, type, &attempt_flags, data,
+                                  target_root, target_path, target_fd,
+                                  restrictive_flags);
+          if (ret == 0)
+            return 0;
+          saved_errno = errno;
+        }
+    }
+
+  errno = saved_errno;
+  return -1;
+}
+
 bind_mount_result
 bind_mount (const char   *src,
             const char   *dest,
