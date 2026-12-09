@@ -979,7 +979,9 @@ setup_op_tmpfs_mount (uint32_t    perms,
 
   cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
   cleanup_free char *opt = label_mount (mode, opt_file_label);
-  if (mount ("tmpfs", dest_path, "tmpfs", MS_NOSUID | MS_NODEV, opt) != 0)
+  if (mount_with_policy_flags ("tmpfs", dest_path, "tmpfs",
+                               MS_NOSUID | MS_NODEV, opt, dest_display,
+                               MS_NOEXEC) != 0)
     die_with_mount_error ("Can't mount tmpfs on %s", dest_display);
 }
 
@@ -1353,7 +1355,9 @@ setup_newroot (bool unshare_pid)
 
             strappend (&sb, ",userxattr");
 
-            if (mount ("overlay", dest_path, "overlay", MS_MGC_VAL | MS_NOSUID | MS_NODEV, sb.str) != 0)
+            if (mount_with_policy_flags ("overlay", dest_path, "overlay",
+                                         MS_MGC_VAL | MS_NOSUID | MS_NODEV,
+                                         sb.str, op->dest, MS_NOEXEC) != 0)
               {
                 /* The standard message for ELOOP, "Too many levels of symbolic
                  * links", is not helpful here. */
@@ -1511,7 +1515,8 @@ setup_newroot (bool unshare_pid)
         case SETUP_MOUNT_MQUEUE:
           {
             cleanup_free char *dest_path = fd_to_proc_path (dest_fd);
-            if (mount ("mqueue", dest_path, "mqueue", 0, NULL) != 0)
+            if (mount_with_policy_flags ("mqueue", dest_path, "mqueue", 0, NULL,
+                                         op->dest, MS_NOEXEC | MS_NOSUID | MS_NODEV) != 0)
               die_with_mount_error ("Can't mount mqueue on %s", op->dest);
             break;
           }
@@ -3302,7 +3307,9 @@ main (int    argc,
     die_with_mount_error ("Failed to make / slave");
 
   /* Create a tmpfs which we will use as / in the namespace */
-  if (mount ("tmpfs", base_path, "tmpfs", MS_NODEV | MS_NOSUID, NULL) != 0)
+  if (mount_with_policy_flags ("tmpfs", base_path, "tmpfs",
+                               MS_NODEV | MS_NOSUID, NULL, base_path,
+                               MS_NOEXEC) != 0)
     die_with_mount_error ("Failed to mount tmpfs");
 
   old_cwd = get_current_dir_name ();

@@ -264,6 +264,13 @@
     mounts stuff in the filesystem. These are applied in the order they are given as arguments.
   </para>
   <para>
+    If a tmpfs, overlay, or mqueue mount is denied with <literal>EPERM</literal>, Bubblewrap retries it once
+    with any missing restrictive mount flags (<literal>noexec</literal>, <literal>nosuid</literal>,
+    and <literal>nodev</literal>). If this retry adds <literal>noexec</literal> to a tmpfs or
+    overlay, programs stored there and file bind mounts from it cannot be executed directly.
+    Bubblewrap can still execute a command stored on a different, executable mount.
+  </para>
+  <para>
     Any missing parent directories that are required to create a specified destination are
     automatically created as needed. Their permissions are normally set to 0755
     (rwxr-xr-x). However, if a <option>--perms</option> option is in effect, and

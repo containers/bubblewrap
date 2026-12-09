@@ -40,6 +40,49 @@ static bind_mount_result mount_setattr_fallback (const char *resolved_dest,
 
 bool opt_force_mount_setattr_fallback = false;
 
+static int
+mount_with_policy_flags_internal (const char *source,
+                                  const char *target,
+                                  const char *type,
+                                  unsigned long *attempt_flags,
+                                  const void *data,
+                                  const char *target_display UNUSED,
+                                  unsigned long restrictive_flags)
+{
+  unsigned long missing_flags;
+  int ret;
+
+  ret = mount (source, target, type, *attempt_flags, data);
+  if (ret == 0)
+    return 0;
+
+  int saved_errno = errno;
+  missing_flags = restrictive_flags & ~*attempt_flags;
+  if (saved_errno != EPERM || missing_flags == 0)
+    {
+      errno = saved_errno;
+      return -1;
+    }
+
+  *attempt_flags |= missing_flags;
+  debug ("Mount on %s was denied; retrying with missing policy-required flags %#lx",
+        target_display, missing_flags);
+  return mount (source, target, type, *attempt_flags, data);
+}
+
+int
+mount_with_policy_flags (const char *source,
+                         const char *target,
+                         const char *type,
+                         unsigned long flags,
+                         const void *data,
+                         const char *target_display,
+                         unsigned long restrictive_flags)
+{
+  return mount_with_policy_flags_internal (source, target, type, &flags, data,
+                                           target_display, restrictive_flags);
+}
+
 #if USE_MOUNT_SETATTR_FALLBACK
 static char *
 skip_token (char *line, bool eat_whitespace)

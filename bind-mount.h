@@ -40,6 +40,16 @@ typedef enum
   BIND_MOUNT_ERROR_MOUNT_SETATTR,
 } bind_mount_result;
 
+/* Retry a new filesystem mount with policy-required restrictive flags only
+ * when the original mount is denied with EPERM. */
+int mount_with_policy_flags (const char *source,
+                             const char *target,
+                             const char *type,
+                             unsigned long flags,
+                             const void *data,
+                             const char *target_display,
+                             unsigned long restrictive_flags);
+
 bind_mount_result bind_mount (const char   *src,
                               const char   *dest,
                               bind_option_t options,
