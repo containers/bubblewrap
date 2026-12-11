@@ -12,9 +12,13 @@ _bwrap() {
 		--as-pid-1
 		--assert-userns-disabled
 		--clearenv
+		--die-with-parent
 		--disable-userns
 		--help
+		--level-prefix
 		--new-session
+		--not-a-security-boundary
+		--share-net
 		--unshare-all
 		--unshare-cgroup
 		--unshare-cgroup-try
@@ -29,12 +33,13 @@ _bwrap() {
 
 	# Please keep sorted in LC_ALL=C order
 	local options_with_args="
-		$boolean_optons
 		--add-seccomp-fd
 		--args
 		--argv0
 		--bind
 		--bind-data
+		--bind-fd
+		--bind-try
 		--block-fd
 		--cap-add
 		--cap-drop
@@ -42,7 +47,7 @@ _bwrap() {
 		--chmod
 		--dev
 		--dev-bind
-		--die-with-parent
+		--dev-bind-try
 		--dir
 		--exec-label
 		--file
@@ -50,13 +55,19 @@ _bwrap() {
 		--gid
 		--hostname
 		--info-fd
+		--json-status-fd
 		--lock-file
+		--mqueue
 		--overlay
 		--overlay-src
 		--perms
+		--pidns
 		--proc
 		--remount-ro
 		--ro-bind
+		--ro-bind-data
+		--ro-bind-fd
+		--ro-bind-try
 		--ro-overlay
 		--seccomp
 		--setenv
@@ -64,10 +75,13 @@ _bwrap() {
 		--symlink
 		--sync-fd
 		--tmp-overlay
+		--tmpfs
 		--uid
 		--umask
 		--unsetenv
+		--userns
 		--userns-block-fd
+		--userns2
 	"
 
     if [[ "$cur" == -* ]]; then
