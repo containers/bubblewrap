@@ -16,6 +16,7 @@ executable(
 )
 
 test_scripts = [
+  'test-completions.sh',
   'test-run.sh',
   'test-sandbox.py',
   'test-seccomp.py',
