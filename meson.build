@@ -45,16 +45,13 @@ add_project_arguments(
   language : 'c',
 )
 
-if (
-  cc.has_argument('-Werror=format=2')
-  and cc.has_argument('-Werror=format-security')
-  and cc.has_argument('-Werror=format-nonliteral')
-)
-  add_project_arguments([
-    '-Werror=format=2',
-    '-Werror=format-security',
-    '-Werror=format-nonliteral',
-  ], language : 'c')
+format_args = [
+  '-Werror=format=2',
+  '-Werror=format-security',
+  '-Werror=format-nonliteral',
+]
+if cc.has_multi_arguments(format_args)
+  add_project_arguments(format_args, language : 'c')
 endif
 
 bash = find_program('bash', required : false)
