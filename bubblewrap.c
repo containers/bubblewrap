@@ -3255,6 +3255,9 @@ main (int    argc,
   if (opt_json_status_fd != -1)
     close (opt_json_status_fd);
 
+  if (opt_userns_block_fd != -1)
+    close (opt_userns_block_fd);
+
   /* Wait for the parent to init uid/gid maps and drop caps */
   res = read (child_wait_fd, &val, 8);
   close (child_wait_fd);
