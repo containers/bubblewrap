@@ -10,6 +10,7 @@
 import ctypes
 import ctypes.util
 import importlib.util
+import json
 import os
 import stat
 import subprocess
@@ -715,6 +716,73 @@ class TestSandbox(unittest.TestCase):
 
     def test_proc_symlink_escape_blocked_fallback(self):
         self._test_proc_symlink_escape(['--debug-opt=force-openat-fallback'])
+
+    # ------ Control fds are not leaked into the sandbox ------
+
+    def test_control_fds_closed(self):
+        """Verifies that the fds given to --info-fd, --userns-block-fd
+        and --block-fd are not open in the sandboxed command."""
+        info_r, info_w = os.pipe()
+        userns_r, userns_w = os.pipe()
+        block_r, block_w = os.pipe()
+        child_fds = (info_w, userns_r, block_r)
+        # The sandboxed command can reuse fd numbers, so identify the
+        # control pipes by inode, not by fd number.
+        control_pipes = {f'pipe:[{os.fstat(fd).st_ino}]' for fd in child_fds}
+
+        proc = subprocess.Popen(
+            [BWRAP, '--unshare-user', '--ro-bind', '/', '/', '--proc', '/proc',
+             '--info-fd', str(info_w),
+             '--userns-block-fd', str(userns_r),
+             '--block-fd', str(block_r),
+             '--', 'sh', '-c',
+             # The glob's own directory fd is listed but closed by the
+             # time readlink runs, so ignore readlink failures.
+             'for f in /proc/self/fd/*; do readlink "$f" || :; done'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pass_fds=child_fds)
+        for fd in child_fds:
+            os.close(fd)
+
+        try:
+            # bwrap closes --info-fd after it writes the info, so read
+            # to EOF.
+            data = b''
+            while chunk := os.read(info_r, 4096):
+                data += chunk
+            self.assertTrue(data, 'bwrap wrote nothing to --info-fd')
+            pid = json.loads(data)['child-pid']
+
+            uid, gid = os.getuid(), os.getgid()
+            try:
+                with open(f'/proc/{pid}/uid_map', 'w') as f:
+                    f.write(f'{uid} {uid} 1')
+                with open(f'/proc/{pid}/setgroups', 'w') as f:
+                    f.write('deny')
+                with open(f'/proc/{pid}/gid_map', 'w') as f:
+                    f.write(f'{gid} {gid} 1')
+            except OSError as e:
+                self.skipTest(f'cannot write uid/gid maps: {e}')
+
+            os.write(userns_w, b'1')
+            os.write(block_w, b'1')
+        finally:
+            # Closing the write ends unblocks bwrap if the test stopped
+            # early.
+            for fd in (info_r, userns_w, block_w):
+                os.close(fd)
+            try:
+                stdout, stderr = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                stdout, stderr = proc.communicate()
+
+        self.assertEqual(proc.returncode, 0,
+                         f'bwrap failed, stderr: {stderr!r}')
+        leaked = control_pipes & set(stdout.decode().split())
+        self.assertFalse(leaked, f'control fds open in sandbox: {leaked}')
 
 
 if __name__ == '__main__':
