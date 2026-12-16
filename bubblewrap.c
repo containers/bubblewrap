@@ -54,8 +54,6 @@
 /* Globals to avoid having to use getuid(), since the uid/gid changes during runtime */
 static uid_t real_uid;
 static gid_t real_gid;
-static uid_t overflow_uid;
-static gid_t overflow_gid;
 static const char *argv0;
 static const char *host_tty_dev;
 static const char *opt_exec_label = NULL;
@@ -876,8 +874,7 @@ write_uid_gid_map (uid_t sandbox_uid,
                    uid_t sandbox_gid,
                    uid_t parent_gid,
                    pid_t pid,
-                   bool  deny_groups,
-                   bool  map_root)
+                   bool  deny_groups)
 {
   cleanup_free char *uid_map = NULL;
   cleanup_free char *gid_map = NULL;
@@ -893,17 +890,8 @@ write_uid_gid_map (uid_t sandbox_uid,
   if (dir_fd < 0)
     die_with_error ("open /proc/%s failed", dir);
 
-  if (map_root && parent_uid != 0 && sandbox_uid != 0)
-    uid_map = xasprintf ("0 %d 1\n"
-                         "%d %d 1\n", overflow_uid, sandbox_uid, parent_uid);
-  else
-    uid_map = xasprintf ("%d %d 1\n", sandbox_uid, parent_uid);
-
-  if (map_root && parent_gid != 0 && sandbox_gid != 0)
-    gid_map = xasprintf ("0 %d 1\n"
-                         "%d %d 1\n", overflow_gid, sandbox_gid, parent_gid);
-  else
-    gid_map = xasprintf ("%d %d 1\n", sandbox_gid, parent_gid);
+  uid_map = xasprintf ("%d %d 1\n", sandbox_uid, parent_uid);
+  gid_map = xasprintf ("%d %d 1\n", sandbox_gid, parent_gid);
 
   if (write_file_at (dir_fd, "uid_map", uid_map) != 0)
     die_with_error ("setting up uid map");
@@ -2815,29 +2803,6 @@ parse_args (int          *argcp,
 }
 
 static void
-read_overflowids (void)
-{
-  cleanup_free char *uid_data = NULL;
-  cleanup_free char *gid_data = NULL;
-
-  uid_data = load_file_at (AT_FDCWD, "/proc/sys/kernel/overflowuid");
-  if (uid_data == NULL)
-    die_with_error ("Can't read /proc/sys/kernel/overflowuid");
-
-  overflow_uid = strtol (uid_data, NULL, 10);
-  if (overflow_uid == 0)
-    die ("Can't parse /proc/sys/kernel/overflowuid");
-
-  gid_data = load_file_at (AT_FDCWD, "/proc/sys/kernel/overflowgid");
-  if (gid_data == NULL)
-    die_with_error ("Can't read /proc/sys/kernel/overflowgid");
-
-  overflow_gid = strtol (gid_data, NULL, 10);
-  if (overflow_gid == 0)
-    die ("Can't parse /proc/sys/kernel/overflowgid");
-}
-
-static void
 namespace_ids_read (pid_t  pid)
 {
   cleanup_free char *dir = NULL;
@@ -2951,8 +2916,6 @@ main (int    argc,
 
   /* The initial code is run with high permissions
      (i.e. CAP_SYS_ADMIN), so take lots of care. */
-
-  read_overflowids ();
 
   argv0 = argv[0];
 
@@ -3287,7 +3250,7 @@ main (int    argc,
 
       write_uid_gid_map (ns_uid, real_uid,
                          ns_gid, real_gid,
-                         -1, true, false);
+                         -1, true);
     }
 
   old_umask = umask (0);
@@ -3434,7 +3397,7 @@ main (int    argc,
 
       write_uid_gid_map (opt_sandbox_uid, ns_uid,
                          opt_sandbox_gid, ns_gid,
-                         -1, false, false);
+                         -1, false);
     }
 
   if (opt_disable_userns || opt_assert_userns_disabled)
