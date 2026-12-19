@@ -283,6 +283,17 @@ for die_with_parent_argv in "--die-with-parent" "--die-with-parent --unshare-pid
     ok "die with parent ${die_with_parent_argv}"
 done
 
+# If bwrap cannot write its --json-status-fd report (here: /dev/full), it exits;
+# the sandbox child must not be left behind holding our stdout open.
+if [ -w /dev/full ]; then
+    rc=0
+    timeout 10 sh -c "$RUN --json-status-fd 3 --die-with-parent true 3>/dev/full 2>/dev/null | cat" || rc=$?
+    assert_streq "$rc" 0
+    ok "a failed --json-status-fd write does not leave the child behind"
+else
+    ok_skip "/dev/full not writable"
+fi
+
 printf '%s--dir\0/tmp/hello/world\0' '' > test.args
 printf '%s--dir\0/tmp/hello/world2\0' '' > test.args2
 printf '%s--dir\0/tmp/hello/world3\0' '' > test.args3

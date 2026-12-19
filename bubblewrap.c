@@ -483,7 +483,7 @@ report_child_exit_status (int exitc, int setup_finished_fd)
  * pid 1 via a signalfd for SIGCHLD, and exit with an error in this case.
  * This is to catch e.g. problems during setup. */
 static int
-monitor_child (int event_fd, pid_t child_pid, int setup_finished_fd)
+monitor_child (int event_fd, pid_t child_pid, int setup_finished_fd, int parent_alive_fd)
 {
   int res;
   uint64_t val;
@@ -493,7 +493,7 @@ monitor_child (int event_fd, pid_t child_pid, int setup_finished_fd)
   struct pollfd fds[2];
   int num_fds;
   struct signalfd_siginfo fdsi;
-  int dont_close[] = {-1, -1, -1, -1};
+  int dont_close[] = {-1, -1, -1, -1, -1};
   unsigned int j = 0;
   int exitc;
   pid_t died_pid;
@@ -507,6 +507,9 @@ monitor_child (int event_fd, pid_t child_pid, int setup_finished_fd)
     dont_close[j++] = opt_json_status_fd;
   if (setup_finished_fd != -1)
     dont_close[j++] = setup_finished_fd;
+  /* Keep our end of the pipe the child watches, until we exit. */
+  if (parent_alive_fd != -1)
+    dont_close[j++] = parent_alive_fd;
   assert (j < sizeof(dont_close)/sizeof(*dont_close));
   fdwalk (close_extra_fds, dont_close);
 
@@ -2907,6 +2910,8 @@ main (int    argc,
   pid_t pid;
   int event_fd = -1;
   int child_wait_fd = -1;
+  int parent_alive_pipe[] = {-1, -1};
+  pid_t original_ppid;
   int setup_finished_pipe[] = {-1, -1};
   const char *new_cwd;
   uid_t ns_uid;
@@ -2919,6 +2924,10 @@ main (int    argc,
   const char *exec_path = NULL;
   int i;
   struct sigaction sa = {};
+
+  /* Remember who started us: after PR_SET_PDEATHSIG is armed this is the
+   * only way to tell that the parent had already died before that. */
+  original_ppid = getppid ();
 
   /* Handle --version early on before we try to acquire/drop
    * any capabilities so it works in a build environment;
@@ -3108,6 +3117,13 @@ main (int    argc,
   if (child_wait_fd == -1)
     die_with_error ("eventfd()");
 
+  /* An eventfd never reports EOF, so a child waiting on child_wait_fd
+   * cannot tell that the launcher died before releasing it. This pipe has
+   * no data: the launcher keeps the write end, the child sees EOF as soon
+   * as the launcher is gone, however it went. */
+  if (pipe2 (parent_alive_pipe, O_CLOEXEC) != 0)
+    die_with_error ("pipe2()");
+
   /* Track whether pre-exec setup finished if we're reporting process exit */
   if (opt_json_status_fd != -1)
     {
@@ -3175,8 +3191,15 @@ main (int    argc,
       /* We don't need any privileges in the launcher, drop them immediately. */
       drop_privs (false);
 
+      close (parent_alive_pipe[0]);
+
       /* Optionally bind our lifecycle to that of the parent */
       handle_die_with_parent ();
+
+      /* PR_SET_PDEATHSIG does nothing if the parent is already gone. Our
+       * exit also releases the child through parent_alive_pipe. */
+      if (opt_die_with_parent && getppid () != original_ppid)
+        die ("Parent exited before --die-with-parent took effect");
 
       if (opt_info_fd != -1)
         {
@@ -3207,8 +3230,11 @@ main (int    argc,
       /* Ignore res, if e.g. the child died and closed child_wait_fd we don't want to error out here */
       close (child_wait_fd);
 
-      return monitor_child (event_fd, pid, setup_finished_pipe[0]);
+      return monitor_child (event_fd, pid, setup_finished_pipe[0], parent_alive_pipe[1]);
     }
+
+  /* Only the launcher may hold the write end, or its death goes unnoticed. */
+  close (parent_alive_pipe[1]);
 
   if (opt_pidns_fd != -1)
     {
@@ -3255,7 +3281,20 @@ main (int    argc,
   if (opt_json_status_fd != -1)
     close (opt_json_status_fd);
 
-  /* Wait for the parent to init uid/gid maps and drop caps */
+  /* Wait for the parent to init uid/gid maps and drop caps, or give up if
+   * it exits without ever releasing us. */
+  {
+    struct pollfd wait_fds[2] = {
+      { .fd = child_wait_fd, .events = POLLIN },
+      { .fd = parent_alive_pipe[0], .events = POLLIN },
+    };
+
+    while (poll (wait_fds, 2, -1) < 0 && errno == EINTR)
+      ;
+
+    if ((wait_fds[0].revents & POLLIN) == 0)
+      exit (1);
+  }
   res = read (child_wait_fd, &val, 8);
   close (child_wait_fd);
 
@@ -3554,6 +3593,17 @@ main (int    argc,
 
   /* Optionally bind our lifecycle */
   handle_die_with_parent ();
+
+  /* Same race as in the launcher: PDEATHSIG is a no-op once the launcher is
+   * gone, but its end of parent_alive_pipe is closed then. */
+  if (opt_die_with_parent)
+    {
+      struct pollfd alive = { .fd = parent_alive_pipe[0], .events = POLLIN };
+
+      if (poll (&alive, 1, 0) > 0 && (alive.revents & (POLLHUP | POLLIN)) != 0)
+        exit (1);
+    }
+  close (parent_alive_pipe[0]);
 
   set_ambient_capabilities ();
 
