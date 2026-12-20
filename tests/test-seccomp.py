@@ -342,6 +342,7 @@ class Test(unittest.TestCase):
             # these syscalls will legitimately fail with that code, so
             # if they fail like this, it will be as a result of seccomp.
             denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'chmod')
+            denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'fchmodat')
             denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'chroot')
             denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'prctl')
             denylist.add_rule(
@@ -411,6 +412,7 @@ class Test(unittest.TestCase):
                     print('# Cannot add {} to allowlist: {!r}'.format(syscall, e))
 
             denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'chmod')
+            denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'fchmodat')
             denylist.add_rule(seccomp.ERRNO(errno.ECONNREFUSED), 'chroot')
             denylist.add_rule(
                 seccomp.ERRNO(errno.ECONNREFUSED), 'ioctl',
