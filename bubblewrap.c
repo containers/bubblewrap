@@ -3305,7 +3305,12 @@ main (int    argc,
   if (mount ("tmpfs", base_path, "tmpfs", MS_NODEV | MS_NOSUID, NULL) != 0)
     die_with_mount_error ("Failed to mount tmpfs");
 
-  old_cwd = get_current_dir_name ();
+  {
+    char cwd_buf[PATH_MAX];
+    if (getcwd (cwd_buf, sizeof (cwd_buf)) == NULL)
+      die_with_error ("getcwd failed");
+    old_cwd = xstrdup (cwd_buf);
+  }
 
   /* Chdir to the new root tmpfs mount. This will be the CWD during
      the entire setup. Access old or new root via "oldroot" and "newroot". */
